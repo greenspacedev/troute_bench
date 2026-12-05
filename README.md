@@ -90,6 +90,7 @@ Environment variables (`VAR=value ./bench.sh run ...`). Full list: header of `be
 | `LAMBDA` | 0 | 1: 6 vCPU / 10 GB limits per container |
 | `KEEP` | `first` | outputs kept: `first` (repeat 1), `all`, `none` |
 | `HOST_CHECK` | 1 | 0: skip the power check (batch flagged) |
+| `HOST_TAG` | | host label in result tags, e.g. `H2`; set it in `.env` on each machine |
 | `USGS_CHUNK` | | gages per USGS request (`HYDROTOOLS_CHUNK_SIZE`, hydrotools default 5). Long-run cases set 5 |
 | `RUN_HOURS`, `MAX_LOOP_SIZE` | case | chained runs: hours to run, hours per t-route loop |
 | `MAX_LOOPS` | | t-route `max_loop_size` sweep, e.g. `"240 24"`; each runs as `<variant>@L<n>`. Needs `INPUTS=<variant>` |
@@ -104,7 +105,8 @@ request), not with `USGS_CHUNK`; large chunks on year-long windows hit the page 
 
 | File | Contents |
 |---|---|
-| `summary.md` / `summary.csv` | per step and variant: median wall time, spread, speedup vs baseline (95% CI), CPU time, peak memory; host load; t-route phases, loops, health checks |
+| `cost.csv` | per variant: t-route cost per segment-timestep (t-route wall, routing kernel, CPU), cores busy, and the time and cores the NWM's daily CONUS forecast load would take at that rate |
+| `summary.md` / `summary.csv` | result tag `[V · W · D · H · K]`; the cost table first; per step and variant: median wall time, spread, speedup vs baseline (95% CI), CPU time, peak memory; host load; t-route phases, loops, health checks |
 | `loops.csv` / `loops.png` | multi-loop runs: per-loop t-route phases (forcing, JIT, PARALLEL, MC other, output), s per simulated hour, growth over the run |
 | `resources.png` | per step: container memory and cores over time, host cores busy outside the run, steal; t-route loop ends marked |
 | `compare.md` | `./bench.sh compare`: agreement with the baseline (t-route flows, DA dataframe, restart) |
@@ -135,6 +137,18 @@ Plots need matplotlib; without it the summary skips them.
   NWM download.
 - **Host check.** `run` refuses to start on battery or a power-saver profile.
 
+
+### Cost per segment-timestep
+
+One segment-timestep is one reach advanced one routing step (300 s). Segments come from the t-route
+output (health check) or the run's mask file, steps from `nts` in the run's `troute.yaml`, so the
+batch must keep data (`KEEP=first`). The comparison load is the NWM v3.0 CONUS forecast schedule,
+about 6.4e11 segment-timesteps a day, forecasts and analyses (constants and breakdown at the top of the cost section in
+`lib/summarize.py`, counted from the public NWM bucket with `lib/nwm_schedule.py`). Short runs include t-route's setup and read high; use long runs for rates.
+
+Result tags: `[V · W · D · H · K]` = variant (`TAG_V` in `variants/*.env`), workload (case name),
+domain (VPU), host (`HOST_TAG`), knobs (N_CPUS, loop hours, and any non-default cache, USGS chunk,
+Lambda limits or routing-only inputs).
 ## Files
 
 | File | |
