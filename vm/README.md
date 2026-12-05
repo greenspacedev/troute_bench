@@ -77,9 +77,9 @@ Users are added to `docker` and `bench` (see [Adding a user](#adding-a-user)).
 ### 5. Clone
 
 ```bash
-cd /data
+mkdir -p /data/projects && cd /data/projects
 git clone https://github.com/greenspacedev/troute_bench.git && cd troute_bench
-cp .env.example .env                      # add HYDROTOOLS_USGS_API_KEY
+cp .env.example .env                      # add HYDROTOOLS_USGS_API_KEY; HOST_TAG=H2
 echo 'USGS_CHUNK="${USGS_CHUNK:-40}"' >> .env
 chmod 640 .env                            # shared key, readable by group bench
 ```
@@ -101,7 +101,7 @@ Docker; users don't rebuild.
 
 ```bash
 tmux new -s bench
-cd /data/troute_bench
+cd /data/projects/troute_bench
 TB_INHIBITED=none [VAR=value ...] ./bench.sh run <case> <variant> [<variant> ...]
 ```
 
@@ -112,6 +112,20 @@ TB_INHIBITED=none [VAR=value ...] ./bench.sh run <case> <variant> [<variant> ...
 - Stopping: Ctrl-C, then `docker stop` any leftover container.
 
 Options, cases and output: [`../README.md`](../README.md).
+
+### 8. First numbers (plan)
+
+```bash
+tmux new -s plan
+cd /data/projects/troute_bench
+plans/first-numbers.sh                    # preflight, build, noise, 30d, year; resumable
+```
+
+Stages and markers: `results/.plan/` (log in `plan.log`). It stops on a failed run or failed health
+check (including "vs NWM"); fix, then rerun it to resume. It needs the VM otherwise idle (no other
+containers, load < 2), `HOST_TAG` and the USGS key in `.env`, and ~600 GB free on /data for both
+year forcings (`YEAR_ORDER="retro"` for the retro year only). Copy results off the VM while it runs
+(laptop: `vm-setup/pull-results.sh`, hourly).
 
 ## USGS
 
