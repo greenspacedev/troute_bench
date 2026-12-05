@@ -88,6 +88,131 @@ def troute_phases(batch, rows):
     return out
 
 
+# --- t-route cost per segment-timestep --------------------------------------------------
+# One "segment-timestep" = one reach advanced one routing step (dt, 300 s in the NWM).
+# Operational load for comparison: the NWM v3.0 CONUS forecast schedule routes
+#   2,776,734 reaches x 12 steps/h x 17,808 forecast hours a day
+#   (short range 24 cycles x 18 h; medium range 4 x 240 h + 6 members x 4 x 204 h;
+#    long range 4 members x 4 cycles x 720 h; analyses not counted)
+# = about 5.9e11 segment-timesteps a day, i.e. about 146 ns each if done serially.
+CONUS_REACHES = 2_776_734
+OPS_FORECAST_HOURS_PER_DAY = 24 * 18 + 4 * 240 + 6 * 4 * 204 + 4 * 4 * 720
+OPS_SEG_STEPS_PER_DAY = CONUS_REACHES * 12 * OPS_FORECAST_HOURS_PER_DAY
+SERIAL_BUDGET_NS = 86400 / OPS_SEG_STEPS_PER_DAY * 1e9
+
+
+def yaml_value(text, key):
+    """First `key: value` in a troute.yaml (no yaml module needed); value without comment."""
+    m = re.search(rf"^\s*{re.escape(key)}\s*:\s*([^#\n]+)", text, re.M)
+    return m.group(1).strip().strip("'\"") if m else None
+
+
+def network_size(batch, variant):
+    """(segments, steps per run, dt s, source) for a variant, from its kept data.
+
+    Segments: the t-route output's feature_id count recorded by health.py, else the line count
+    of the mask file the run used. Steps: nts in the run's troute.yaml."""
+    segs = steps = dt = None
+    src = ""
+    for hf in sorted(batch.glob(f"runs/*/{variant}/r*/health.json")):
+        try:
+            c = next((c for c in json.loads(hf.read_text()) if c.get("check") == "output files"), None)
+        except ValueError:
+            c = None
+        if c and c.get("segments"):
+            segs, src = int(c["segments"]), "t-route output"
+            break
+    ymls = sorted(batch.glob(f"runs/*/{variant}/r*/data/troute.yaml")) + sorted(batch.glob("inputs/*/data/troute.yaml"))
+    for y in ymls:
+        text = y.read_text(errors="replace")
+        nts, d = yaml_value(text, "nts"), yaml_value(text, "dt")
+        if nts and nts.isdigit():
+            steps, dt = int(nts), float(d) if d else None
+        if segs is None:
+            mask = yaml_value(text, "mask_file_path")
+            mp = y.parent / mask if mask else None
+            if mp and mp.is_file():
+                segs, src = sum(1 for ln in mp.read_text().splitlines() if ln.strip()), "mask file"
+        if steps:
+            break
+    return segs, steps, dt, src
+
+
+def cost_section(batch, meta, good, variants):
+    """Headline: t-route cost per segment-timestep, and what it means for the operational load."""
+    ph = troute_phases(batch, good)
+    md, rows = [], []
+    for v in variants:
+        rs = [r for r in good if r["step"] == "troute" and r["variant"] == v]
+        if not rs:
+            continue
+        segs, steps, dt, src = network_size(batch, v)
+        if not segs or not steps:
+            md.append(f"| {v} | – | – | – | – | – | – | – | – | – | – | ({'no segment count' if not segs else 'no step count'}: keep data, e.g. KEEP=first) |")
+            continue
+        n = segs * steps
+        wall = statistics.median(float(r["wall_s"]) for r in rs)
+        cpu = statistics.median((fnum(r["cpu_user_s"]) or 0) + (fnum(r["cpu_sys_s"]) or 0) for r in rs)
+        par = ph.get(v, {}).get("PARALLEL TIME")
+        kern = statistics.median(par) if par else None
+        ns_wall, ns_core = wall / n * 1e9, cpu / n * 1e9
+        ns_kern = kern / n * 1e9 if kern else None
+        cores = cpu / wall if wall else None
+        opday_h = OPS_SEG_STEPS_PER_DAY * ns_wall * 1e-9 / 3600
+        cores_needed = OPS_SEG_STEPS_PER_DAY * ns_core * 1e-9 / 86400
+        ncpu = meta["case"].get("n_cpus")
+        md.append(f"| {v} | {segs:,} | {steps:,} | {fmt(dt, 0)} | {len(rs)} | **{ns_wall:.0f}** | {fmt(ns_kern, 0)} | "
+                  f"{ns_core:.0f} | {fmt(cores, 2)} | {opday_h:.1f} | {cores_needed:.1f} | {src} |")
+        rows.append({"variant": v, "tag": result_tag(meta, v), "segments": segs, "steps": steps, "dt_s": dt,
+                     "seg_steps": n, "n_runs": len(rs), "n_cpus": ncpu, "troute_wall_s": round(wall, 3),
+                     "kernel_s": round(kern, 3) if kern else None, "cpu_s": round(cpu, 3),
+                     "ns_per_seg_step_wall": round(ns_wall, 2),
+                     "ns_per_seg_step_kernel": round(ns_kern, 2) if ns_kern else None,
+                     "core_ns_per_seg_step": round(ns_core, 2), "cores_busy": round(cores, 3) if cores else None,
+                     "ops_day_hours_at_this_config": round(opday_h, 2),
+                     "cores_for_ops_day_in_a_day": round(cores_needed, 2),
+                     "serial_budget_ns": round(SERIAL_BUDGET_NS, 1), "segments_source": src})
+    if not md:
+        return [], rows
+    head = ["\n## t-route cost per segment-timestep\n",
+            "One segment-timestep = one reach advanced one routing step. **t-route** = the t-route container's "
+            "wall time (setup, forcing reads, DA, routing, output); **kernel** = t-route's PARALLEL TIME summed "
+            "over loops (the routing itself); **core** = CPU seconds over all cores. Medians over timed runs. "
+            f"For scale: the NWM's CONUS forecasts route about {OPS_SEG_STEPS_PER_DAY:.2g} segment-timesteps a day "
+            f"({CONUS_REACHES:,} reaches × 12 steps/h × {OPS_FORECAST_HOURS_PER_DAY:,} forecast hours), "
+            f"about {SERIAL_BUDGET_NS:.0f} ns each if done serially. **Operational day** = hours this configuration "
+            "would take to route that load at the measured rate; **cores for a day** = cores needed to do it in 24 h "
+            "if CPU time scaled perfectly (a lower bound). Rates from a small domain may not carry over to CONUS.\n",
+            "| variant | segments | steps | dt s | n | t-route ns | kernel ns | core ns | cores busy | operational day h | cores for a day | segments from |",
+            "|---|---|---|---|---|---|---|---|---|---|---|---|"]
+    return head + md, rows
+
+
+def result_tag(meta, variant):
+    """[V · W · D · H · K] tag for a variant's numbers in this batch."""
+    c, o = meta["case"], meta["options"]
+    base = variant.split("@")[0]
+    v = (meta.get("tag_v") or {}).get(base) or base
+    vpu = str(c.get("vpu") or "")
+    w = c["name"]
+    if vpu and w.lower().startswith(vpu.lower() + "_"):
+        w = w[len(vpu) + 1:]
+    w = w.replace("_", "-")
+    h = meta.get("host_tag") or meta.get("host", {}).get("hostname", "host?")
+    m = re.search(r"@L(\d+)$", variant)
+    loop = m.group(1) if m else (c.get("max_loop_size") or "")
+    k = [f"N{c.get('n_cpus')}"] + ([f"L{loop}"] if loop else [])
+    if o.get("cache") not in (None, "", "off"):
+        k.append(f"cache-{o['cache']}")
+    if o.get("usgs_chunk") not in (None, "", "5"):
+        k.append(f"USGS{o['usgs_chunk']}")
+    if o.get("lambda") == "1":
+        k.append("lambda")
+    if o.get("inputs") not in (None, "", "own"):
+        k.append("routing-only")
+    return f"[{v} · {w} · {vpu} · {h} · {' '.join(k)}]"
+
+
 NOISY_STEAL_PCT = 2.0      # mean steal above this: the hypervisor took CPU from the VM
 NOISY_OUTSIDE_CORES = 1.0  # mean host cores busy outside the container above this
 
@@ -263,8 +388,17 @@ def main():
         md.append("\n> **Warning:** the host check failed (battery or power-saver). Timings are not comparable with other batches.")
     for v in variants:
         s = meta["builds"][v.split("@")[0]]["sources"]
-        md.append(f"\n- `{v}`: routing {s['routing']['sha'][:7]} ({s['routing']['ref']}), "
+        md.append(f"\n- `{v}` {result_tag(meta, v)}: routing {s['routing']['sha'][:7]} ({s['routing']['ref']}), "
                   f"usgsdf {s['usgsdf']['sha'][:7]} ({s['usgsdf']['ref']}), t-route {s['troute']['sha'][:7]} ({s['troute']['ref']})")
+
+    # headline first: t-route cost per segment-timestep (cost.csv)
+    cost_md, cost_rows = cost_section(batch, meta, good, variants)
+    md.extend(cost_md)
+    if cost_rows:
+        with open(batch / "cost.csv", "w", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=list(cost_rows[0]))
+            w.writeheader()
+            w.writerows(cost_rows)
 
     md.append("\n## Wall time (s)\n")
     md.append("Memory: **process** = anon (heap, arrays) at its highest, what a memory limit has to fit; "

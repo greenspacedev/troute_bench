@@ -34,6 +34,7 @@
 #   HOST_CHECK=1     0 = run even on battery / power-saver (results get flagged)
 #   MIN_FREE_GB=10   stop before a run if the disk has less free space than this
 #   TAG=             label added to the batch folder name
+#   HOST_TAG=        host label in result tags, e.g. H2 (set it in .env on each machine)
 #   DOWNLOAD_JOBS=8  parallel NWM downloads (images that support it)
 #   USGS_CHUNK=      gages per USGS request (HYDROTOOLS_CHUNK_SIZE; hydrotools default 5).
 #                    40 = one request per troute-usgsdf batch: ~10 requests per 03W run, not ~74
@@ -216,6 +217,10 @@ bench, hostinfo = sys.argv[1], sys.argv[2]
 e = os.environ
 vs = e["VARS"].split()
 bs = sorted({v.split("@")[0] for v in vs} | ({e["INPUTS"]} if e["INPUTS"] != "own" else set()))
+def tag_v(b):
+    import re
+    m = re.search(r'^TAG_V="?([^"\n#]*)', open(f"{bench}/variants/{b}.env").read(), re.M)
+    return m.group(1).strip() if m else ""
 print(json.dumps({
     "batch": e["BATCH_NAME"],
     "started_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
@@ -229,6 +234,9 @@ print(json.dumps({
     "builds": {b: json.load(open(f"{bench}/builds/{b}.json")) for b in bs},
     "host": json.loads(subprocess.run([sys.executable, hostinfo], capture_output=True, text=True).stdout),
     "host_check_passed": e["HOST_OK"] == "1",
+    # result tags: [V · W · D · H · K]; H from HOST_TAG (.env), V from TAG_V in variants/<v>.env
+    "host_tag": e.get("HOST_TAG", ""),
+    "tag_v": {b: tag_v(b) for b in bs},
 }, indent=1))
 PY
 
