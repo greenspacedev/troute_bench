@@ -166,7 +166,7 @@ def cost_section(batch, meta, good, variants):
         cores = cpu / wall if wall else None
         opday_h = OPS_SEG_STEPS_PER_DAY * ns_wall * 1e-9 / 3600
         cores_needed = OPS_SEG_STEPS_PER_DAY * ns_core * 1e-9 / 86400
-        ncpu = meta["case"].get("n_cpus")
+        ncpu = label_cpus(meta, v)
         md.append(f"| {v} | {segs:,} | {steps:,} | {fmt(dt, 0)} | {len(rs)} | **{ns_wall:.0f}** | {fmt(ns_kern, 0)} | "
                   f"{ns_core:.0f} | {fmt(cores, 2)} | {opday_h:.1f} | {cores_needed:.1f} | {src} |")
         rows.append({"variant": v, "tag": result_tag(meta, v), "segments": segs, "steps": steps, "dt_s": dt,
@@ -180,6 +180,7 @@ def cost_section(batch, meta, good, variants):
                      "serial_budget_ns": round(SERIAL_BUDGET_NS, 1), "segments_source": src})
     if not md:
         return [], rows
+    md += scaling_lines(rows)
     head = ["\n## t-route cost per segment-timestep\n",
             "One segment-timestep = one reach advanced one routing step. **t-route** = the t-route container's "
             "wall time (setup, forcing reads, DA, routing, output); **kernel** = t-route's PARALLEL TIME summed "
@@ -192,6 +193,38 @@ def cost_section(batch, meta, good, variants):
             "| variant | segments | steps | dt s | n | t-route ns | kernel ns | core ns | cores busy | operational day h | cores for a day | segments from |",
             "|---|---|---|---|---|---|---|---|---|---|---|---|"]
     return head + md, rows
+
+
+def label_cpus(meta, variant):
+    """t-route cpu_pool of a run label: @N<n> (CPU_POOLS sweep), else the case's N_CPUS."""
+    m = re.search(r"@N(\d+)", variant)
+    return int(m.group(1)) if m else int(meta["case"].get("n_cpus") or 0) or None
+
+
+def scaling_lines(rows):
+    """Core-scaling table when one variant ran at several cpu_pool values (CPU_POOLS)."""
+    by_base = defaultdict(list)
+    for r in rows:
+        by_base[re.sub(r"@N\d+", "", r["variant"])].append(r)
+    md = []
+    for base, rs in by_base.items():
+        rs = sorted((r for r in rs if r["n_cpus"]), key=lambda r: r["n_cpus"])
+        if len({r["n_cpus"] for r in rs}) < 2:
+            continue
+        r0 = rs[0]
+        md += [f"\n### Core scaling: {base}\n",
+               f"Speedup = time at {r0['n_cpus']} core(s) / time at N; efficiency = speedup / (N / {r0['n_cpus']}). "
+               "t-route = container wall; kernel = PARALLEL TIME.\n",
+               "| cpu_pool | t-route s | speedup | efficiency | kernel s | kernel speedup | kernel efficiency | cores busy | t-route ns |",
+               "|---|---|---|---|---|---|---|---|---|"]
+        for r in rs:
+            k = r["n_cpus"] / r0["n_cpus"]
+            sp = r0["troute_wall_s"] / r["troute_wall_s"]
+            ksp = (r0["kernel_s"] / r["kernel_s"]) if r0.get("kernel_s") and r.get("kernel_s") else None
+            md.append(f"| {r['n_cpus']} | {r['troute_wall_s']:.1f} | {sp:.2f}× | {sp / k:.2f} | {fmt(r.get('kernel_s'), 1)} | "
+                      f"{fmt(ksp, 2)}{'×' if ksp else ''} | {fmt(ksp / k if ksp else None, 2)} | {fmt(r.get('cores_busy'), 2)} | "
+                      f"{r['ns_per_seg_step_wall']:.0f} |")
+    return md
 
 
 def result_tag(meta, variant):
@@ -207,7 +240,7 @@ def result_tag(meta, variant):
     h = meta.get("host_tag") or meta.get("host", {}).get("hostname", "host?")
     m = re.search(r"@L(\d+)$", variant)
     loop = m.group(1) if m else (c.get("max_loop_size") or "")
-    k = [f"N{c.get('n_cpus')}"] + ([f"L{loop}"] if loop else [])
+    k = [f"N{label_cpus(meta, variant)}"] + ([f"L{loop}"] if loop else [])
     if o.get("cache") not in (None, "", "off"):
         k.append(f"cache-{o['cache']}")
     if o.get("usgs_chunk") not in (None, "", "5"):

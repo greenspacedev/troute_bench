@@ -10,6 +10,7 @@ cp .env.example .env                 # HYDROTOOLS_USGS_API_KEY
 ./build.sh                           # all variants; first t-route compile ~10 min
 ./bench.sh list                      # cases, variants, commits, past batches
 ./bench.sh run <case> <variant> [<variant> ...]
+./bench.sh prefetch <case> <variant>   # fill the shared forcing cache (CACHE=shared), untimed
 ```
 
 Setup on the benchmark VM: [`vm/README.md`](vm/README.md).
@@ -86,19 +87,48 @@ Environment variables (`VAR=value ./bench.sh run ...`). Full list: header of `be
 | `REPEATS` | 3 | timed repeats per (cycle, variant) |
 | `STEPS` | `preprocess troute postprocess` | |
 | `INPUTS` | `own` | `<variant>`: routing only, on that variant's inputs |
-| `CACHE` | `off` | `off`: no NWM cache; `cold`: empty per run; `warm`: shared, pre-filled |
+| `CACHE` | `off` | `off`: no NWM cache; `cold`: empty per run; `warm`: shared, pre-filled (images with their own cache); `shared`: URL-keyed forcing cache for any image (below) |
+| `FORCING_CACHE` | `data/forcing-cache` | where `CACHE=shared` keeps forcing |
+| `PREFETCH_JOBS` | 8 | parallel downloads for `./bench.sh prefetch` |
 | `WARMUP` | 1 | 1: one untimed run per variant, first cycle |
 | `LAMBDA` | 0 | 1: 6 vCPU / 10 GB limits per container |
 | `KEEP` | `first` | outputs kept: `first` (repeat 1), `all`, `none` |
 | `HOST_CHECK` | 1 | 0: skip the power check (batch flagged) |
 | `HOST_TAG` | | host label in result tags, e.g. `H2`; set it in `.env` on each machine |
 | `USGS_CHUNK` | | gages per USGS request (`HYDROTOOLS_CHUNK_SIZE`, hydrotools default 5). Long-run cases set 5 |
+| `CPU_POOLS` | | t-route `cpu_pool` sweep, e.g. `"1 2 4 8 16 24"`; each runs as `<variant>@N<n>` on the same frozen inputs, and `summary.md` adds a core-scaling table (speedup, efficiency). Needs `INPUTS=<variant>`; combines with `MAX_LOOPS` |
 | `RUN_HOURS`, `MAX_LOOP_SIZE` | case | chained runs: hours to run, hours per t-route loop |
 | `MAX_LOOPS` | | t-route `max_loop_size` sweep, e.g. `"240 24"`; each runs as `<variant>@L<n>`. Needs `INPUTS=<variant>` |
 | `N_CPUS`, `START_TIME`, `CYCLES`, ... | case | override case values |
 
 USGS requests on long windows scale with data volume (50,000 rows per page, 20 pages per
 request), not with `USGS_CHUNK`; large chunks on year-long windows hit the page cap.
+
+## Forcing cache (`CACHE=shared`)
+
+For long runs the forcing download dominates preprocess (a year of retro is ~420 GB, ~10 h serially).
+With `CACHE=shared`, `lib/wget-cache.sh` is mounted as `wget` in the preprocess container: each file
+the pipeline asks for is looked up by URL in `data/forcing-cache/<host>/<path>`; a hit becomes a
+symlink, a miss is downloaded into the cache first. The pipeline's code is unchanged. The t-route and
+health containers mount the cache read-only at the same path. Nested windows (30 days, season, year)
+share files.
+
+```bash
+./bench.sh prefetch 03w_retro_wy2022 baseline-long          # parallel, untimed, skips cached files
+CACHE=shared REPEATS=1 WARMUP=0 STEPS="preprocess troute" ./bench.sh run 03w_retro_wy2022 baseline-long
+```
+
+Preprocess is then timed without the download (URL lists, restart, USGS, config). The result tag
+says `cache-shared`.
+
+## Agreement with the NWM (health check "vs NWM")
+
+For chained AnA / retro runs that keep their forcing (`CACHE=shared` and `KEEP=first`), `health.py`
+compares t-route's flow with the NWM's own `streamflow` in the forcing files at up to 24 output
+times: median relative difference on ungaged and gaged reaches (NWM flow > 1 m³/s) and the total
+flow ratio. It also tests lags of ±1 h and fails if one fits better than 0 (a time convention
+error). Ungaged median > 10 % warns, > 25 % fails; total flow off by > 10 % warns, > 25 % fails.
+A batch that fails a health check doesn't count.
 
 ## Output
 
@@ -113,7 +143,7 @@ request), not with `USGS_CHUNK`; large chunks on year-long windows hit the page 
 | `compare.md` | `./bench.sh compare`: agreement with the baseline (t-route flows, DA dataframe, restart) |
 | `runs.csv` | one row per step: wall, CPU, peak memory (process and incl. cache), OOM, clock, temperature, cores, outside load, steal |
 | `batch.json` | case, options, commits, image IDs, host |
-| `runs/<cycle>/<variant>/r<k>/` | logs, `<step>.json`, `<step>.samples.csv` (~1 s), `health.json`; repeat 1 keeps `data/` |
+| `runs/<cycle>/<variant>/r<k>/` | logs, `<step>.json`, `<step>.samples.csv` (~1 s), `health.json`; repeat 1 keeps `data/` (with `CACHE=shared`, including the links to its forcing) |
 
 Plots need matplotlib; without it the summary skips them.
 
