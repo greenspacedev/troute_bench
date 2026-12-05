@@ -7,6 +7,7 @@
 #   ./bench.sh compare [BATCH]                  do the variants' outputs agree with the baseline?
 #   ./bench.sh health [BATCH]                   sanity checks on kept outputs (NaN, depth, times, DA)
 #   ./bench.sh list                             cases, variants (and their builds), batches
+#   ./bench.sh prefetch CASE VARIANT            fill the shared forcing cache (CACHE=shared), untimed
 #
 # CASE is a file in cases/ (e.g. 03w_short, 03w_short_day); VARIANT is a file in
 # variants/ built by ./build.sh. The first variant named is the baseline for speedups
@@ -24,6 +25,12 @@
 #                    off  = no cache, like production Lambda (default)
 #                    cold = an empty cache per run (first-run behaviour)
 #                    warm = shared cache in data/nwm-cache, filled by the warm-up runs
+#                    shared = URL-keyed forcing cache in data/forcing-cache (FORCING_CACHE=)
+#                           for ANY image: lib/wget-cache.sh stands in for wget in the
+#                           preprocess container, so files already cached are linked, not
+#                           downloaded. Kept between batches; nested windows share it. Fill it
+#                           with ./bench.sh prefetch (parallel) or the warm-up run. Preprocess
+#                           is then timed without the download.
 #   WARMUP=1         one untimed run per variant before the timed ones (first cycle;
 #                    every cycle when CACHE=warm). 0 = none
 #   LAMBDA=0         1 = run containers with AWS Lambda's limits (6 vCPU, 10 GB memory)
@@ -128,7 +135,7 @@ cmd_run() {
     LAMBDA="${LAMBDA:-0}"; KEEP="${KEEP:-first}"; ECHO="${ECHO:-0}"
     HOST_CHECK="${HOST_CHECK:-1}"; MIN_FREE_GB="${MIN_FREE_GB:-10}"; DOWNLOAD_JOBS="${DOWNLOAD_JOBS:-8}"; USGS_CHUNK="${USGS_CHUNK:-}"
     MAX_LOOPS="${MAX_LOOPS:-}"
-    [[ "${CACHE}" =~ ^(off|cold|warm)$ ]] || die "CACHE must be off, cold or warm"
+    [[ "${CACHE}" =~ ^(off|cold|warm|shared)$ ]] || die "CACHE must be off, cold, warm or shared"
     [[ "${KEEP}" =~ ^(first|all|none)$ ]] || die "KEEP must be first, all or none"
     read -r -a STEP_LIST <<<"${STEPS}"
     for s in "${STEP_LIST[@]}"; do [[ "${s}" =~ ^(preprocess|troute|postprocess)$ ]] || die "unknown step '${s}'"; done
@@ -246,12 +253,19 @@ PY
     [[ "${ECHO}" == 1 ]] && echo_flag=(--echo)
     local uidgid; uidgid="$(id -u):$(id -g)"
     local SHARED_CACHE="${BENCH}/data/nwm-cache"
+    local FCACHE="${FORCING_CACHE:-${BENCH}/data/forcing-cache}"
+    local -a FC_PRE=() FC_TRT=()
+    if [[ "${CACHE}" == shared ]]; then
+        mkdir -p "${FCACHE}"
+        FC_PRE=(-v "${FCACHE}:/forcing-cache" -v "${LIB}/wget-cache.sh:/usr/local/bin/wget:ro")
+        FC_TRT=(-v "${FCACHE}:/forcing-cache:ro")
+    fi
 
     fix_owner() {  # give files written by root in containers back to the user
         local d
         for d in "$@"; do
             [[ -d "${d}" ]] || continue
-            docker run --rm --network none -v "${d}:/d" --entrypoint chown "${CHOWN_IMAGE}" -R "${uidgid}" /d
+            docker run --rm --network none -v "${d}:/d" --entrypoint chown "${CHOWN_IMAGE}" -hR "${uidgid}" /d
         done
     }
 
@@ -278,10 +292,10 @@ PY
                      --env VPU="${VPU}" --env N_CPUS="${N_CPUS}" --env HYDROTOOLS_USGS_API_KEY
                      --env DOWNLOAD_JOBS="${DOWNLOAD_JOBS}" ${USGS_CHUNK:+--env HYDROTOOLS_CHUNK_SIZE="${USGS_CHUNK}"} \
                      ${RUN_HOURS:+--env RUN_HOURS="${RUN_HOURS}"} ${MAX_LOOP_SIZE:+--env MAX_LOOP_SIZE="${MAX_LOOP_SIZE}"} \
-                     "${cache_args[@]}" "${PRE_IMAGE}") ;;
+                     "${cache_args[@]}" "${FC_PRE[@]}" "${PRE_IMAGE}") ;;
             troute)
                 cmd=(docker run --cidfile "${cid}" "${LIMITS[@]}" --env PYTHONUNBUFFERED=1
-                     -v "${data}:/ngen/ngen/data:rw" -w /ngen/ngen/data
+                     -v "${data}:/ngen/ngen/data:rw" "${FC_TRT[@]}" -w /ngen/ngen/data
                      --entrypoint python "${TRT_IMAGE}" -m nwm_routing -f ./troute.yaml) ;;
             postprocess)
                 cmd=(docker run --cidfile "${cid}" "${LIMITS[@]}" --env PYTHONUNBUFFERED=1
@@ -291,6 +305,7 @@ PY
         python3 "${LIB}/measure.py" --json "${mjson}" --log "${logf}" --cidfile "${cid}" \
             "${echo_flag[@]}" -- "${cmd[@]}" || rc=$?
         fix_owner "${data}" ${cache:+"${cache}"}
+        [[ "${CACHE}" == shared && "${name}" == preprocess ]] && fix_owner "${FCACHE}"
         return "${rc}"
     }
 
@@ -351,7 +366,10 @@ PY
         if [[ "${KEEP}" == none || "${warm}" == 1 || ( "${KEEP}" == first && "${rep}" != 1 ) ]]; then
             rm -rf "${data}"
         elif [[ "${KEEP}" == first ]]; then
-            rm -rf "${data}/channel_forcing" "${data}/domain/RouteLink_CONUS.nc" "${data}/restart/analysis_assim.nc"
+            # with CACHE=shared the forcing is links into the cache: keep them (health compares
+            # t-route with the NWM flow in those files)
+            [[ "${CACHE}" == shared ]] || rm -rf "${data}/channel_forcing" "${data}/restart/analysis_assim.nc"
+            rm -f "${data}/domain/RouteLink_CONUS.nc"
         fi
         return 0
     }
@@ -367,7 +385,7 @@ PY
         local start="${CYC_START[ci]}" label
         label=$(printf 'c%02d_%s' "${ci}" "${start}")
         [[ "${INPUTS}" != own ]] && prepare_inputs "${label}" "${start}"
-        if [[ "${WARMUP}" == 1 ]] && { (( ci == 0 )) || [[ "${CACHE}" == warm ]]; }; then
+        if [[ "${WARMUP}" == 1 ]] && { (( ci == 0 )) || [[ "${CACHE}" =~ ^(warm|shared)$ ]]; }; then
             for ((i = 0; i < nvar; i++)); do run_one "${label}" "${start}" "${LABELS[i]}" 0 0 "${i}" 1; done
         fi
         for ((rep = 1; rep <= REPEATS; rep++)); do
@@ -386,6 +404,84 @@ PY
         cmd_health "${BATCH}" || log "health checks failed to run (summary without them)"
     fi
     python3 "${LIB}/summarize.py" "${BATCH}"
+}
+
+# prefetch CASE VARIANT: fill the shared forcing cache for a case's windows, untimed and in
+# parallel, so CACHE=shared runs find every file. The variant's preprocess image writes the
+# URL lists (its own fetch_nwm_data.py: the same files its preprocess would download); the
+# host downloads them into data/forcing-cache/<host>/<path>, the same keys lib/wget-cache.sh
+# uses. PREFETCH_JOBS=8 parallel downloads. Files already cached are skipped.
+cmd_prefetch() {
+    local CASE="${1:-}" V="${2:-}"
+    [[ -n "${CASE}" && -n "${V}" ]] || die "usage: ./bench.sh prefetch CASE VARIANT"
+    local casef="${BENCH}/cases/${CASE}.env"
+    [[ -f "${casef}" ]] || die "no case file ${casef}"
+    # shellcheck disable=SC1090
+    source "${casef}"
+    eval "$(vars_from_build "${V}")"
+    command -v curl >/dev/null || die "prefetch needs curl on the host"
+    local FCACHE="${FORCING_CACHE:-${BENCH}/data/forcing-cache}" jobs="${PREFETCH_JOBS:-8}"
+    mkdir -p "${FCACHE}"
+    local t0_epoch lists
+    t0_epoch=$(date -u -d "${START_TIME:0:8} ${START_TIME:8:2}:${START_TIME:10:2} UTC" +%s)
+    lists=$(mktemp)
+    local c start
+    for ((c = 0; c < ${CYCLES:-1}; c++)); do
+        start=$(date -u -d "@$((t0_epoch + c * ${CYCLE_STEP_H:-0} * 3600))" +%Y%m%d%H%M)
+        # forcing list, then restart list, exactly as preprocess_data.sh asks for them
+        docker run --rm --entrypoint bash -e FT="${FORECAST_TYPE}" -e S="${start}" -e H="${RUN_HOURS:-}" \
+            "${PRE_IMAGE}" -c '
+            set -e
+            if [[ "$FT" == 5 || "$FT" == 12 ]]; then
+                R=""; [[ "$FT" == 12 ]] && R=--retro
+                python scripts/python/fetch_nwm_data.py --start_date "$S" --runinput 5 --chain_hours "$H" $R >&2
+                cut -d" " -f1 chain_filelist.txt
+            else
+                python scripts/python/fetch_nwm_data.py --start_date "$S" --runinput "$FT" >&2
+                cat filenamelist.txt
+            fi
+            if [[ "$FT" == 12 ]]; then
+                python scripts/python/fetch_nwm_data.py --start_date "$S" --retro >&2
+            else
+                python scripts/python/fetch_nwm_data.py --start_date "$S" --runinput 5 >&2
+            fi
+            cat filenamelist.txt' >>"${lists}" || die "URL lists failed for ${start}"
+    done
+    local n_all n_todo
+    sort -u "${lists}" | grep -E '^https?://' >"${lists}.u" || true
+    n_all=$(wc -l <"${lists}.u")
+    # keep only URLs not cached yet
+    : >"${lists}.todo"
+    local u k
+    while read -r u; do
+        k="${u#*://}"; k="${FCACHE}/${k%%\?*}"
+        [[ -s "${k}" ]] || echo "${u}" >>"${lists}.todo"
+    done <"${lists}.u"
+    n_todo=$(wc -l <"${lists}.todo")
+    log "prefetch ${CASE} (${V}): ${n_all} files, ${n_todo} to download into ${FCACHE} with ${jobs} jobs"
+    local t_start=${SECONDS} fails=0 running=0
+    while read -r u; do
+        k="${u#*://}"; k="${FCACHE}/${k%%\?*}"
+        (
+            mkdir -p "$(dirname "${k}")"
+            if curl -fsS --retry 4 --retry-delay 5 -o "${k}.part.$$" "${u}"; then
+                mv -f "${k}.part.$$" "${k}"
+            else
+                rm -f "${k}.part.$$"; echo "FAILED ${u}" >&2; exit 1
+            fi
+        ) &
+        running=$((running + 1))
+        if (( running >= jobs )); then wait -n || fails=$((fails + 1)); running=$((running - 1)); fi
+    done <"${lists}.todo"
+    while (( running > 0 )); do wait -n || fails=$((fails + 1)); running=$((running - 1)); done
+    local missing=0
+    while read -r u; do
+        k="${u#*://}"; k="${FCACHE}/${k%%\?*}"
+        [[ -s "${k}" ]] || missing=$((missing + 1))
+    done <"${lists}.u"
+    rm -f "${lists}" "${lists}.u" "${lists}.todo"
+    log "prefetch done in $((SECONDS - t_start)) s: ${fails} failed downloads, ${missing} of ${n_all} files missing; cache $(du -sh "${FCACHE}" | cut -f1)"
+    (( missing == 0 )) || die "${missing} files missing; rerun prefetch (it skips cached files)"
 }
 
 cmd_summarize() {
@@ -418,8 +514,11 @@ cmd_health() {
     base=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["baseline"])' "${b}/batch.json")
     eval "$(vars_from_build "${base%%@*}")"
     # runs inside the t-route image (xarray/netCDF4/pandas) as root (its Python needs it);
-    # writes runs/*/*/r*/health.json owned like the batch folder
-    docker run --rm --network none -v "${b}:/batch" -v "${LIB}:/tblib:ro" \
+    # writes runs/*/*/r*/health.json owned like the batch folder. The shared forcing cache is
+    # mounted where the runs' forcing links point, for the comparison with the NWM flow.
+    local fc="${FORCING_CACHE:-${BENCH}/data/forcing-cache}" fcm=()
+    [[ -d "${fc}" ]] && fcm=(-v "${fc}:/forcing-cache:ro")
+    docker run --rm --network none -v "${b}:/batch" -v "${LIB}:/tblib:ro" "${fcm[@]}" \
         --entrypoint python "${TRT_IMAGE}" /tblib/health.py /batch
 }
 
@@ -429,5 +528,6 @@ case "${1:-}" in
     summarize) shift; cmd_summarize "$@" ;;
     compare) shift; cmd_compare "$@" ;;
     list) cmd_list ;;
-    *) sed -n '3,13p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 1 ;;
+    prefetch) shift; cmd_prefetch "$@" ;;
+    *) sed -n '3,14p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac
