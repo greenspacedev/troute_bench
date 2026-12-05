@@ -124,6 +124,119 @@ def outputs(d, run_hours):
     return out, seg_ids
 
 
+# Agreement with the NWM's own routed flow (the `streamflow` in the forcing files): the check
+# a run must pass for its timing to count. Thresholds from the 03W checks of 2026-11: ungaged
+# reaches median 2-6 % from retro CHRTOUT, 0.3-1.2 % from AnA over a day.
+NWM_MIN_FLOW = 1.0                 # m3/s: relative differences only where NWM flow exceeds this
+NWM_UNGAGED_WARN, NWM_UNGAGED_FAIL = 0.10, 0.25   # median |t-route - NWM| / NWM, ungaged reaches
+NWM_TOTAL_WARN, NWM_TOTAL_FAIL = 0.10, 0.25       # |total flow ratio - 1|
+NWM_SAMPLES = 24                   # output times compared, spread over the run
+
+
+def _forcing_by_valid(d):
+    """{valid time: forcing file} for chained runs: file 'YYYYMMDDHHMM.CHRTOUT_DOMAIN1' holds
+    the NWM flow valid one hour after its name (t-route applies it over the following hour)."""
+    out = {}
+    for f in sorted((d / "channel_forcing").glob("*.CHRTOUT_DOMAIN1")):
+        if not f.exists():          # a link whose cache is not mounted here
+            continue
+        try:
+            out[pd.Timestamp(f.name[:12]) + pd.Timedelta(hours=1)] = f
+        except ValueError:
+            continue
+    return out
+
+
+def _nwm_flow(f, segments):
+    with xr.open_dataset(f) as ds:
+        s = pd.Series(ds["streamflow"].values.astype("float64"), index=ds["feature_id"].values.astype(np.int64))
+    return s.reindex(segments).values
+
+
+def _diffs(tr, nwm, gaged):
+    ok = np.isfinite(tr) & np.isfinite(nwm)
+    big = ok & (nwm > NWM_MIN_FLOW)
+    rel = np.abs(tr - nwm) / np.where(nwm > 0, nwm, np.nan)
+    ung, gag = big & ~gaged, big & gaged
+    return {
+        "ungaged_median": float(np.nanmedian(rel[ung])) if ung.any() else None,
+        "ungaged_p90": float(np.nanpercentile(rel[ung], 90)) if ung.any() else None,
+        "gaged_median": float(np.nanmedian(rel[gag])) if gag.any() else None,
+        "total_ratio": float(tr[ok].sum() / nwm[ok].sum()) if ok.any() and nwm[ok].sum() > 0 else None,
+        "n": int(big.sum()),
+    }
+
+
+def vs_nwm(d, segments):
+    """t-route flow vs the NWM's own streamflow in the forcing files, at sampled output times."""
+    if segments is None:
+        return []
+    forcing = _forcing_by_valid(d)
+    if not forcing:
+        return [check("vs NWM", "warn", "no forcing files to compare with (kept only with CACHE=shared, "
+                      "or KEEP=all)")]
+    seg = np.asarray(segments, dtype=np.int64)
+    f_da = d / "da/troute_da.feather"
+    gaged = np.zeros(len(seg), bool)
+    if f_da.exists():
+        gaged = np.isin(seg, pd.read_feather(f_da).index.astype(np.int64))
+    # output times -> (file, index)
+    where = {}
+    for f in sorted((d / "outputs/troute").glob("troute_output_*.nc")):
+        with xr.open_dataset(f) as ds:
+            for i, t in enumerate(pd.DatetimeIndex(ds["time"].values)):
+                where[t] = (f, i)
+    common = sorted(t for t in where if t in forcing)
+    if not common:
+        return [check("vs NWM", "fail", "no output time matches a forcing valid time (time convention?)")]
+    pick = sorted(set(np.linspace(0, len(common) - 1, min(NWM_SAMPLES, len(common))).round().astype(int)))
+    times = [common[i] for i in pick]
+
+    def tr_flow(t):
+        f, i = where[t]
+        with xr.open_dataset(f) as ds:
+            s = pd.Series(ds["flow"].isel(time=i).values.astype("float64"),
+                          index=ds["feature_id"].values.astype(np.int64))
+        return s.reindex(seg).values
+
+    # lag: does t-route at T match NWM at T best, or an hour off? (first samples past hour 3)
+    lag_votes = {-1: [], 0: [], 1: []}
+    for t in [x for x in times if x - common[0] >= pd.Timedelta(hours=3)][:3]:
+        tr = tr_flow(t)
+        for lag in lag_votes:
+            v = t + pd.Timedelta(hours=lag)
+            if v in forcing:
+                lag_votes[lag].append(_diffs(tr, _nwm_flow(forcing[v], seg), gaged)["ungaged_median"])
+    lag_med = {k: float(np.median(v)) for k, v in lag_votes.items() if v and None not in v}
+    best = min(lag_med, key=lag_med.get) if lag_med else 0
+
+    rows = []
+    for t in times:
+        r = _diffs(tr_flow(t), _nwm_flow(forcing[t], seg), gaged)
+        r["time"] = str(t)
+        rows.append(r)
+    um = [r["ungaged_median"] for r in rows if r["ungaged_median"] is not None]
+    tot = [r["total_ratio"] for r in rows if r["total_ratio"] is not None]
+    gm = [r["gaged_median"] for r in rows if r["gaged_median"] is not None]
+    worst_u = max(um) if um else None
+    worst_t = max(tot, key=lambda x: abs(x - 1)) if tot else None
+    status = "ok"
+    if worst_u is None:
+        status = "warn"
+    elif worst_u > NWM_UNGAGED_FAIL or (worst_t is not None and abs(worst_t - 1) > NWM_TOTAL_FAIL) or best != 0:
+        status = "fail"
+    elif worst_u > NWM_UNGAGED_WARN or (worst_t is not None and abs(worst_t - 1) > NWM_TOTAL_WARN):
+        status = "warn"
+    note = (f"{len(rows)} times {times[0]} .. {times[-1]}; ungaged reaches (NWM > {NWM_MIN_FLOW:g} m³/s): "
+            f"median rel diff {np.median(um) * 100:.1f} % (worst time {worst_u * 100:.1f} %)" if um else "no comparable reaches")
+    if gm:
+        note += f"; gaged median {np.median(gm) * 100:.1f} %"
+    if tot:
+        note += f"; total flow ratio {min(tot):.3f}..{max(tot):.3f}"
+    note += f"; best lag {best:+d} h" + (" (TIME SHIFT)" if best != 0 else "")
+    return [check("vs NWM", status, note, best_lag_h=best, lag_medians=lag_med, samples=rows)]
+
+
 def da(d):
     f = d / "da/troute_da.feather"
     if not f.exists():
@@ -192,7 +305,7 @@ def main():
             continue
         out_checks, segments = outputs(d, run_hours)
         explain_negative_flow(d, out_checks)
-        checks = out_checks + da(d) + restart(d, segments)
+        checks = out_checks + da(d) + restart(d, segments) + vs_nwm(d, segments)
         out = rdir / "health.json"
         out.write_text(json.dumps(checks, indent=1, default=str))
         try:  # run as root in the container: hand the file to the batch's owner
