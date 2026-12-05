@@ -143,8 +143,8 @@ Plots need matplotlib; without it the summary skips them.
 One segment-timestep is one reach advanced one routing step (300 s). Segments come from the t-route
 output (health check) or the run's mask file, steps from `nts` in the run's `troute.yaml`, so the
 batch must keep data (`KEEP=first`). The comparison load is the NWM v3.0 CONUS forecast schedule,
-about 5.9e11 segment-timesteps a day (constants and breakdown at the top of the cost section in
-`lib/summarize.py`). Short runs include t-route's setup and read high; use long runs for rates.
+about 6.4e11 segment-timesteps a day, forecasts and analyses (constants and breakdown at the top of the cost section in
+`lib/summarize.py`, counted from the public NWM bucket). Short runs include t-route's setup and read high; use long runs for rates.
 
 Result tags: `[V · W · D · H · K]` = variant (`TAG_V` in `variants/*.env`), workload (case name),
 domain (VPU), host (`HOST_TAG`), knobs (N_CPUS, loop hours, and any non-default cache, USGS chunk,

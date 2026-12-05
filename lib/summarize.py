@@ -90,13 +90,19 @@ def troute_phases(batch, rows):
 
 # --- t-route cost per segment-timestep --------------------------------------------------
 # One "segment-timestep" = one reach advanced one routing step (dt, 300 s in the NWM).
-# Operational load for comparison: the NWM v3.0 CONUS forecast schedule routes
-#   2,776,734 reaches x 12 steps/h x 17,808 forecast hours a day
-#   (short range 24 cycles x 18 h; medium range 4 x 240 h + 6 members x 4 x 204 h;
-#    long range 4 members x 4 cycles x 720 h; analyses not counted)
-# = about 5.9e11 segment-timesteps a day, i.e. about 146 ns each if done serially.
+# Operational load for comparison: CONUS channel routing the NWM v3.0 runs in a day, counted
+# from the CONUS channel_rt files in the public bucket (gs://national-water-model, 2026-12-03):
+#   short range              24 cycles x 18 h                 =    432 h
+#   medium range member 1     4 x 240 h; members 2-6: 5 x 4 x 204 h = 960 + 4,080 h
+#   medium range no-DA, blend 4 x 240 h each                  =  1,920 h
+#   long range                4 members x 4 cycles x 720 h    = 11,520 h
+#   analyses (standard 24 x 3 h, extended 28 h, long 4 x 12 h; each with and without DA) = 296 h
+# Output intervals differ (long range writes every 6 h), but every run routes at dt = 300 s:
+#   2,776,734 reaches x 12 steps/h x 19,208 h = about 6.4e11 segment-timesteps a day,
+# i.e. about 135 ns each if done serially.
 CONUS_REACHES = 2_776_734
-OPS_FORECAST_HOURS_PER_DAY = 24 * 18 + 4 * 240 + 6 * 4 * 204 + 4 * 4 * 720
+OPS_FORECAST_HOURS_PER_DAY = (24 * 18 + 4 * 240 + 5 * 4 * 204 + 2 * 4 * 240 + 4 * 4 * 720
+                              + 2 * (24 * 3 + 28 + 4 * 12))
 OPS_SEG_STEPS_PER_DAY = CONUS_REACHES * 12 * OPS_FORECAST_HOURS_PER_DAY
 SERIAL_BUDGET_NS = 86400 / OPS_SEG_STEPS_PER_DAY * 1e9
 
@@ -179,7 +185,7 @@ def cost_section(batch, meta, good, variants):
             "wall time (setup, forcing reads, DA, routing, output); **kernel** = t-route's PARALLEL TIME summed "
             "over loops (the routing itself); **core** = CPU seconds over all cores. Medians over timed runs. "
             f"For scale: the NWM's CONUS forecasts route about {OPS_SEG_STEPS_PER_DAY:.2g} segment-timesteps a day "
-            f"({CONUS_REACHES:,} reaches × 12 steps/h × {OPS_FORECAST_HOURS_PER_DAY:,} forecast hours), "
+            f"({CONUS_REACHES:,} reaches × 12 steps/h × {OPS_FORECAST_HOURS_PER_DAY:,} simulated hours of forecasts and analyses), "
             f"about {SERIAL_BUDGET_NS:.0f} ns each if done serially. **Operational day** = hours this configuration "
             "would take to route that load at the measured rate; **cores for a day** = cores needed to do it in 24 h "
             "if CPU time scaled perfectly (a lower bound). Rates from a small domain may not carry over to CONUS.\n",
