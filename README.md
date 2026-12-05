@@ -13,6 +13,7 @@ cp .env.example .env                 # HYDROTOOLS_USGS_API_KEY
 ```
 
 Setup on the benchmark VM: [`vm/README.md`](vm/README.md).
+Experiments (question, design, command, results): [`experiments/`](experiments/README.md).
 
 ## Variants
 
