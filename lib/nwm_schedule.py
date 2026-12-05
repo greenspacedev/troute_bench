@@ -7,7 +7,13 @@ Per configuration: cycles, file kind (f = forecast, tm = analysis), last lead, f
 from the CONUS channel_rt files in gs://national-water-model. The operational load constants in
 summarize.py come from this (2026-12-03). Standard library only.
 """
+import json
+import re
+import sys
+import urllib.parse
+import urllib.request
 from collections import defaultdict
+
 day = sys.argv[1]
 cfgs = ["short_range", "medium_range_mem1", "medium_range_mem2", "medium_range_mem3", "medium_range_mem4",
         "medium_range_mem5", "medium_range_mem6", "medium_range_no_da", "medium_range_blend",
