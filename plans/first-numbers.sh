@@ -10,6 +10,8 @@
 #   noise      ana-1d, 3 repeats: run-to-run noise on this host
 #   30d        ana-30d and retro-30d, 3 repeats each
 #   year       retro-wy2022 then ana-wy2022, 1 repeat each (~420 + ~125 GB of forcing)
+#   cores      (only when named) core scaling: t-route alone on frozen retro-30d inputs,
+#              cpu_pool 1 2 4 8 16 24, 3 repeats each (CPU_POOLS=... to change)
 #
 # Every run uses CACHE=shared: forcing is prefetched once, in parallel, untimed
 # (./bench.sh prefetch), so preprocess is timed without the download. A stage stops the plan
@@ -100,6 +102,11 @@ stage_preflight() {
 stage_build() { ./build.sh "${V}" 2>&1 | tee -a "${LOG}"; done_mark build; }
 stage_noise() { run_case 03w_ana_1d x01 3; done_mark noise; }
 stage_30d() { run_case 03w_ana_30d x11 3; run_case 03w_retro_30d x12 3; done_mark 30d; }
+
+stage_cores() {
+    run_case 03w_retro_30d x21 3 INPUTS="${V}" STEPS=troute CPU_POOLS="${CPU_POOLS:-1 2 4 8 16 24}"
+    done_mark cores
+}
 
 stage_year() {
     local mode case tag need
