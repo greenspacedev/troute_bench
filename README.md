@@ -126,9 +126,11 @@ says `cache-shared`.
 For chained AnA / retro runs that keep their forcing (`CACHE=shared` and `KEEP=first`), `health.py`
 compares t-route's flow with the NWM's own `streamflow` in the forcing files at up to 24 output
 times: median relative difference on ungaged and gaged reaches (NWM flow > 1 m³/s) and the total
-flow ratio. It also tests lags of ±1 h and fails if one fits better than 0 (a time convention
-error). Ungaged median > 10 % warns, > 25 % fails; total flow off by > 10 % warns, > 25 % fails.
-A batch that fails a health check doesn't count.
+flow ratio. It guards against gross errors that would make a timed run do less than the full
+workload (a time shift, missing forcing, reservoirs off); it is not an accuracy study. It fails
+if a ±1 h lag fits better than 0, or if the median over sampled times is off by more than 25 %
+(ungaged reaches, or total flow); otherwise it reports the numbers. Healthy 03W AnA runs sit at
+0.2–0.4 %. A batch that fails a health check doesn't count.
 
 ## Output
 

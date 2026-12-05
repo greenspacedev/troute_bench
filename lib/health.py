@@ -124,12 +124,15 @@ def outputs(d, run_hours):
     return out, seg_ids
 
 
-# Agreement with the NWM's own routed flow (the `streamflow` in the forcing files): the check
-# a run must pass for its timing to count. Thresholds from the 03W checks of 2026-11: ungaged
-# reaches median 2-6 % from retro CHRTOUT, 0.3-1.2 % from AnA over a day.
+# Agreement with the NWM's own routed flow (the `streamflow` in the forcing files). A guard
+# against gross errors only, so that a timed run does the full workload (a time shift, missing
+# forcing, reservoirs off): it is not an accuracy study. Fails on a +-1 h lag that fits better
+# than 0, or when the median over sampled times is off by more than 25 % (ungaged reaches, or
+# total flow); otherwise it only reports. Healthy 03W runs: median 0.2-0.4 % (AnA, 6 h to 30 d);
+# single storm hours reach ~9 % and total flow +-10 %.
 NWM_MIN_FLOW = 1.0                 # m3/s: relative differences only where NWM flow exceeds this
-NWM_UNGAGED_WARN, NWM_UNGAGED_FAIL = 0.10, 0.25   # median |t-route - NWM| / NWM, ungaged reaches
-NWM_TOTAL_WARN, NWM_TOTAL_FAIL = 0.10, 0.25       # |total flow ratio - 1|
+NWM_UNGAGED_FAIL = 0.25            # median over times of the median |t-route - NWM| / NWM, ungaged
+NWM_TOTAL_FAIL = 0.25              # |median over times of the total flow ratio - 1|
 NWM_SAMPLES = 24                   # output times compared, spread over the run
 
 
@@ -219,20 +222,19 @@ def vs_nwm(d, segments):
     tot = [r["total_ratio"] for r in rows if r["total_ratio"] is not None]
     gm = [r["gaged_median"] for r in rows if r["gaged_median"] is not None]
     worst_u = max(um) if um else None
-    worst_t = max(tot, key=lambda x: abs(x - 1)) if tot else None
+    med_u = float(np.median(um)) if um else None
+    med_t = float(np.median(tot)) if tot else None
     status = "ok"
-    if worst_u is None:
+    if med_u is None:
         status = "warn"
-    elif worst_u > NWM_UNGAGED_FAIL or (worst_t is not None and abs(worst_t - 1) > NWM_TOTAL_FAIL) or best != 0:
+    elif med_u > NWM_UNGAGED_FAIL or (med_t is not None and abs(med_t - 1) > NWM_TOTAL_FAIL) or best != 0:
         status = "fail"
-    elif worst_u > NWM_UNGAGED_WARN or (worst_t is not None and abs(worst_t - 1) > NWM_TOTAL_WARN):
-        status = "warn"
     note = (f"{len(rows)} times {times[0]} .. {times[-1]}; ungaged reaches (NWM > {NWM_MIN_FLOW:g} m³/s): "
             f"median rel diff {np.median(um) * 100:.1f} % (worst time {worst_u * 100:.1f} %)" if um else "no comparable reaches")
     if gm:
         note += f"; gaged median {np.median(gm) * 100:.1f} %"
     if tot:
-        note += f"; total flow ratio {min(tot):.3f}..{max(tot):.3f}"
+        note += f"; total flow ratio median {med_t:.3f} ({min(tot):.3f}..{max(tot):.3f})"
     note += f"; best lag {best:+d} h" + (" (TIME SHIFT)" if best != 0 else "")
     return [check("vs NWM", status, note, best_lag_h=best, lag_medians=lag_med, samples=rows)]
 
