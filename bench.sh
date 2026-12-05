@@ -47,6 +47,9 @@
 #                    40 = one request per troute-usgsdf batch: ~10 requests per 03W run, not ~74
 #   RUN_HOURS=       FORECAST_TYPE 5 / 12 (chained AnA / retro): hours to run (case value)
 #   MAX_LOOP_SIZE=   FORECAST_TYPE 5 / 12: t-route max_loop_size in hours (preprocess default 24)
+#   CPU_POOLS=       t-route cpu_pool values, e.g. "1 2 4 8 16 24": each runs as VARIANT@N<n> on the
+#                    same frozen inputs (core-scaling sweep). Needs INPUTS=<variant>; combines with
+#                    MAX_LOOPS as VARIANT@N<n>@L<m>.
 #   MAX_LOOPS=       t-route max_loop_size values (forcing files = hours per loop), e.g.
 #                    "240 120 24". Each value runs as its own label VARIANT@L<n>. Needs
 #                    INPUTS=<variant>; leave postprocess out (it reads a single output file).
@@ -134,7 +137,7 @@ cmd_run() {
     INPUTS="${INPUTS:-own}"; CACHE="${CACHE:-off}"; WARMUP="${WARMUP:-1}"
     LAMBDA="${LAMBDA:-0}"; KEEP="${KEEP:-first}"; ECHO="${ECHO:-0}"
     HOST_CHECK="${HOST_CHECK:-1}"; MIN_FREE_GB="${MIN_FREE_GB:-10}"; DOWNLOAD_JOBS="${DOWNLOAD_JOBS:-8}"; USGS_CHUNK="${USGS_CHUNK:-}"
-    MAX_LOOPS="${MAX_LOOPS:-}"
+    MAX_LOOPS="${MAX_LOOPS:-}"; CPU_POOLS="${CPU_POOLS:-}"
     [[ "${CACHE}" =~ ^(off|cold|warm|shared)$ ]] || die "CACHE must be off, cold, warm or shared"
     [[ "${KEEP}" =~ ^(first|all|none)$ ]] || die "KEEP must be first, all or none"
     read -r -a STEP_LIST <<<"${STEPS}"
@@ -145,15 +148,22 @@ cmd_run() {
     else
         [[ "${STEP_LIST[0]}" == preprocess ]] || die "with INPUTS=own the first step must be preprocess (or set INPUTS=<variant>)"
     fi
-    # run labels: the variants, or VARIANT@L<n> per MAX_LOOPS value
+    # run labels: VARIANT, plus @N<n> per CPU_POOLS value and @L<n> per MAX_LOOPS value
+    # (e.g. baseline-long@N4@L24); both edit troute.yaml of frozen inputs
     local -a LABELS=()
-    if [[ -n "${MAX_LOOPS}" ]]; then
-        [[ "${INPUTS}" != own ]] || die "MAX_LOOPS edits troute.yaml of frozen inputs; set INPUTS=<variant>"
-        [[ " ${STEPS} " != *" postprocess "* ]] || die "MAX_LOOPS: leave postprocess out of STEPS (it expects one output file)"
+    if [[ -n "${MAX_LOOPS}${CPU_POOLS}" ]]; then
+        [[ "${INPUTS}" != own ]] || die "MAX_LOOPS / CPU_POOLS edit troute.yaml of frozen inputs; set INPUTS=<variant>"
+        [[ -z "${MAX_LOOPS}" || " ${STEPS} " != *" postprocess "* ]] || die "MAX_LOOPS: leave postprocess out of STEPS (it expects one output file)"
+        local -a NS=("") LS=("")
+        [[ -n "${CPU_POOLS}" ]] && read -r -a NS <<<"${CPU_POOLS}"
+        [[ -n "${MAX_LOOPS}" ]] && read -r -a LS <<<"${MAX_LOOPS}"
         for v in "${VARIANTS[@]}"; do
-            for n in ${MAX_LOOPS}; do
-                [[ "${n}" =~ ^[1-9][0-9]*$ ]] || die "MAX_LOOPS values must be positive integers"
-                LABELS+=("${v}@L${n}")
+            for n in "${NS[@]}"; do
+                [[ -z "${n}" || "${n}" =~ ^[1-9][0-9]*$ ]] || die "CPU_POOLS values must be positive integers"
+                for l in "${LS[@]}"; do
+                    [[ -z "${l}" || "${l}" =~ ^[1-9][0-9]*$ ]] || die "MAX_LOOPS values must be positive integers"
+                    LABELS+=("${v}${n:+@N${n}}${l:+@L${l}}")
+                done
             done
         done
     else
@@ -214,7 +224,7 @@ cmd_run() {
     [[ "${CYC_START[0]}" == "${START_TIME}" ]] || die "internal: first cycle ${CYC_START[0]} != START_TIME ${START_TIME}"
 
     export REPEATS STEPS INPUTS CACHE WARMUP LAMBDA KEEP N_CPUS VPU FORECAST_TYPE \
-        START_TIME CYCLES CYCLE_STEP_H DESCRIPTION DOWNLOAD_JOBS USGS_CHUNK MAX_LOOPS
+        START_TIME CYCLES CYCLE_STEP_H DESCRIPTION DOWNLOAD_JOBS USGS_CHUNK MAX_LOOPS CPU_POOLS
     export RUN_HOURS="${RUN_HOURS:-}" MAX_LOOP_SIZE="${MAX_LOOP_SIZE:-}"
     CASE="${CASE}" VARS="${LABELS[*]}" HOST_OK="${host_ok}" BATCH_NAME="${batch_name}" \
     CYCS="${CYC_START[*]}" \
@@ -236,7 +246,7 @@ print(json.dumps({
              "cycles": int(e["CYCLES"]), "cycle_step_h": int(e["CYCLE_STEP_H"]), "n_cpus": e["N_CPUS"],
              "cycle_starts": e["CYCS"].split(),
              "run_hours": e.get("RUN_HOURS", ""), "max_loop_size": e.get("MAX_LOOP_SIZE", "")},
-    "options": {k.lower(): e[k] for k in ("REPEATS", "STEPS", "INPUTS", "CACHE", "WARMUP", "LAMBDA", "KEEP", "DOWNLOAD_JOBS", "USGS_CHUNK", "MAX_LOOPS")},
+    "options": {k.lower(): e[k] for k in ("REPEATS", "STEPS", "INPUTS", "CACHE", "WARMUP", "LAMBDA", "KEEP", "DOWNLOAD_JOBS", "USGS_CHUNK", "MAX_LOOPS", "CPU_POOLS")},
     "variants": vs, "baseline": vs[0],
     "builds": {b: json.load(open(f"{bench}/builds/{b}.json")) for b in bs},
     "host": json.loads(subprocess.run([sys.executable, hostinfo], capture_output=True, text=True).stdout),
@@ -328,7 +338,8 @@ PY
     # run_one <cycle label> <start> <variant> <repeat> <trial> <order pos> <warmup 0|1>
     run_one() {
         local label="$1" start="$2" v="$3" rep="$4" trial="$5" pos="$6" warm="$7"
-        local rdir="${BATCH}/runs/${label}/${v}/r${rep}" cache=""
+        local rdir="${BATCH}/runs/${label}/${v}/r${rep}" cache="" ncpu="${N_CPUS}"
+        [[ "${v}" =~ @N([0-9]+) ]] && ncpu="${BASH_REMATCH[1]}"
         local data="${rdir}/data"
         check_disk
         mkdir -p "${data}"
@@ -342,7 +353,7 @@ PY
             # private copy of the config (never edit a hard-linked file in place)
             local loop_sed=()
             [[ "${v}" == *@L* ]] && loop_sed=(-e "s/^\(\s*max_loop_size\s*:\s*\).*/\1${v##*@L}/")
-            sed -e "s/^\(\s*cpu_pool\s*:\s*\).*/\1${N_CPUS}/" "${loop_sed[@]}" "${data}/troute.yaml" >"${data}/troute.yaml.new"
+            sed -e "s/^\(\s*cpu_pool\s*:\s*\).*/\1${ncpu}/" "${loop_sed[@]}" "${data}/troute.yaml" >"${data}/troute.yaml.new"
             mv -f "${data}/troute.yaml.new" "${data}/troute.yaml"
         fi
         local tag="${label} ${v} r${rep}"; [[ "${warm}" == 1 ]] && tag+=" (warm-up)"
@@ -353,7 +364,7 @@ PY
             python3 "${LIB}/record.py" "${CSV}" "${mj}" batch="${batch_name}" case="${CASE}" cycle="${label}" \
                 start_time="${start}" trial="${trial}" repeat="${rep}" order_pos="${pos}" variant="${v}" \
                 step="${s}" warmup="${warm}" lambda="${LAMBDA}" cache="${CACHE}" inputs="${INPUTS}" \
-                n_cpus="${N_CPUS}" log="runs/${label}/${v}/r${rep}/${s}.log"
+                n_cpus="${ncpu}" log="runs/${label}/${v}/r${rep}/${s}.log"
             secs=$(python3 -c 'import json,sys; print(f"{json.load(open(sys.argv[1]))["wall_s"]:.1f}s")' "${mj}" 2>/dev/null || echo "?")
             line+=" ${s} ${secs}"
             if [[ "${rc}" != 0 ]]; then

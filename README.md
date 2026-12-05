@@ -95,6 +95,7 @@ Environment variables (`VAR=value ./bench.sh run ...`). Full list: header of `be
 | `HOST_CHECK` | 1 | 0: skip the power check (batch flagged) |
 | `HOST_TAG` | | host label in result tags, e.g. `H2`; set it in `.env` on each machine |
 | `USGS_CHUNK` | | gages per USGS request (`HYDROTOOLS_CHUNK_SIZE`, hydrotools default 5). Long-run cases set 5 |
+| `CPU_POOLS` | | t-route `cpu_pool` sweep, e.g. `"1 2 4 8 16 24"`; each runs as `<variant>@N<n>` on the same frozen inputs, and `summary.md` adds a core-scaling table (speedup, efficiency). Needs `INPUTS=<variant>`; combines with `MAX_LOOPS` |
 | `RUN_HOURS`, `MAX_LOOP_SIZE` | case | chained runs: hours to run, hours per t-route loop |
 | `MAX_LOOPS` | | t-route `max_loop_size` sweep, e.g. `"240 24"`; each runs as `<variant>@L<n>`. Needs `INPUTS=<variant>` |
 | `N_CPUS`, `START_TIME`, `CYCLES`, ... | case | override case values |
