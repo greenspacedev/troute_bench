@@ -43,6 +43,8 @@ def outputs(d, run_hours):
     negs = {}             # feature_id -> min flow, for segments with negative flow
     nudge_n = nudge_finite = 0
     times, seg_ids = [], None
+    pruned = (d / "outputs/troute/.pruned").exists()   # only some files kept (PRUNE_OUTPUT_H)
+    file_gaps = 0
     seg_mismatch = 0
     for f in files:
         with xr.open_dataset(f) as ds:
@@ -51,7 +53,11 @@ def outputs(d, run_hours):
                 seg_ids = fid
             elif len(fid) != len(seg_ids) or not np.array_equal(fid, seg_ids):
                 seg_mismatch += 1
-            times.extend(pd.DatetimeIndex(ds["time"].values))
+            ft = pd.DatetimeIndex(ds["time"].values)
+            times.extend(ft)
+            if len(ft) > 2:
+                steps = pd.Series(ft).diff().dropna()
+                file_gaps += int((steps != steps.mode().iloc[0]).sum())
             for v, s in stats.items():
                 if v not in ds:
                     continue
@@ -113,12 +119,13 @@ def outputs(d, run_hours):
         dt = pd.Series(t).diff().dropna()
         step = dt.mode().iloc[0]
         dups = int(t.duplicated().sum())
-        gaps = int((dt > step).sum())
-        expected = int(pd.Timedelta(hours=run_hours) / step) if run_hours else None
+        gaps = file_gaps if pruned else int((dt > step).sum())
+        expected = int(pd.Timedelta(hours=run_hours) / step) if run_hours and not pruned else None
         status = "fail" if dups or gaps else ("warn" if expected and len(t) != expected else "ok")
         out.append(check("output times", status,
                          f"{len(t)} times {t[0]} .. {t[-1]}, step {step}; duplicates {dups}, gaps {gaps}"
-                         + (f"; expected {expected}" if expected else ""),
+                         + (f"; expected {expected}" if expected else "")
+                         + ("; outputs pruned, gaps counted within files" if pruned else ""),
                          n=len(t), first=str(t[0]), last=str(t[-1]), step_s=step.total_seconds(),
                          duplicates=dups, gaps=gaps, expected=expected))
     return out, seg_ids
