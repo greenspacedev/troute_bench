@@ -45,6 +45,8 @@
 #                    running makedf (lib/makedf-prebuilt.py)
 #   PRUNE_OUTPUT_H=0 >0: while t-route runs, keep one output file per this many hours
 #                    (and the last); delete the rest
+#   TARGET_SIZE=     t-route subnetwork_target_size (segments per routing chunk); needs
+#                    INPUTS=<variant>. Unset = preprocess value
 #   HOST_TAG=        host label in result tags, e.g. H2 (set it in .env on each machine)
 #   DOWNLOAD_JOBS=8  parallel NWM downloads (images that support it)
 #   USGS_CHUNK=      gages per USGS request (HYDROTOOLS_CHUNK_SIZE; hydrotools default 5).
@@ -142,7 +144,8 @@ cmd_run() {
     LAMBDA="${LAMBDA:-0}"; KEEP="${KEEP:-first}"; ECHO="${ECHO:-0}"
     HOST_CHECK="${HOST_CHECK:-1}"; MIN_FREE_GB="${MIN_FREE_GB:-10}"; DOWNLOAD_JOBS="${DOWNLOAD_JOBS:-8}"; USGS_CHUNK="${USGS_CHUNK:-}"
     MAX_LOOPS="${MAX_LOOPS:-}"; CPU_POOLS="${CPU_POOLS:-}"
-    DA_FILE="${DA_FILE:-}"
+    DA_FILE="${DA_FILE:-}"; TARGET_SIZE="${TARGET_SIZE:-}"
+    [[ -z "${TARGET_SIZE}" || "${INPUTS:-own}" != own ]] || die "TARGET_SIZE needs INPUTS=<variant>"
     [[ -z "${DA_FILE}" || -f "${DA_FILE}" ]] || die "no DA_FILE ${DA_FILE}"
     [[ "${CACHE}" =~ ^(off|cold|warm|shared)$ ]] || die "CACHE must be off, cold, warm or shared"
     [[ "${KEEP}" =~ ^(first|all|none)$ ]] || die "KEEP must be first, all or none"
@@ -230,7 +233,7 @@ cmd_run() {
     [[ "${CYC_START[0]}" == "${START_TIME}" ]] || die "internal: first cycle ${CYC_START[0]} != START_TIME ${START_TIME}"
 
     PRUNE_OUTPUT_H="${PRUNE_OUTPUT_H:-0}"
-    export DA_FILE PRUNE_OUTPUT_H REPEATS STEPS INPUTS CACHE WARMUP LAMBDA KEEP N_CPUS VPU FORECAST_TYPE \
+    export DA_FILE TARGET_SIZE PRUNE_OUTPUT_H REPEATS STEPS INPUTS CACHE WARMUP LAMBDA KEEP N_CPUS VPU FORECAST_TYPE \
         START_TIME CYCLES CYCLE_STEP_H DESCRIPTION DOWNLOAD_JOBS USGS_CHUNK MAX_LOOPS CPU_POOLS
     export RUN_HOURS="${RUN_HOURS:-}" MAX_LOOP_SIZE="${MAX_LOOP_SIZE:-}"
     CASE="${CASE}" VARS="${LABELS[*]}" HOST_OK="${host_ok}" BATCH_NAME="${batch_name}" \
@@ -253,7 +256,7 @@ print(json.dumps({
              "cycles": int(e["CYCLES"]), "cycle_step_h": int(e["CYCLE_STEP_H"]), "n_cpus": e["N_CPUS"],
              "cycle_starts": e["CYCS"].split(),
              "run_hours": e.get("RUN_HOURS", ""), "max_loop_size": e.get("MAX_LOOP_SIZE", "")},
-    "options": {k.lower(): e[k] for k in ("REPEATS", "STEPS", "INPUTS", "CACHE", "WARMUP", "LAMBDA", "KEEP", "DOWNLOAD_JOBS", "USGS_CHUNK", "MAX_LOOPS", "CPU_POOLS", "DA_FILE", "PRUNE_OUTPUT_H")},
+    "options": {k.lower(): e[k] for k in ("REPEATS", "STEPS", "INPUTS", "CACHE", "WARMUP", "LAMBDA", "KEEP", "DOWNLOAD_JOBS", "USGS_CHUNK", "MAX_LOOPS", "CPU_POOLS", "DA_FILE", "PRUNE_OUTPUT_H", "TARGET_SIZE")},
     "variants": vs, "baseline": vs[0],
     "builds": {b: json.load(open(f"{bench}/builds/{b}.json")) for b in bs},
     "host": json.loads(subprocess.run([sys.executable, hostinfo], capture_output=True, text=True).stdout),
@@ -371,6 +374,7 @@ PY
             # private copy of the config (never edit a hard-linked file in place)
             local loop_sed=()
             [[ "${v}" == *@L* ]] && loop_sed=(-e "s/^\(\s*max_loop_size\s*:\s*\).*/\1${v##*@L}/")
+            [[ -n "${TARGET_SIZE}" ]] && loop_sed+=(-e "s/^\(\s*subnetwork_target_size\s*:\s*\).*/\1${TARGET_SIZE}/")
             sed -e "s/^\(\s*cpu_pool\s*:\s*\).*/\1${ncpu}/" "${loop_sed[@]}" "${data}/troute.yaml" >"${data}/troute.yaml.new"
             mv -f "${data}/troute.yaml.new" "${data}/troute.yaml"
         fi
