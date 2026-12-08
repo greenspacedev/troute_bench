@@ -16,6 +16,7 @@ NWM's own flow ("vs NWM" in `summary.md`).
 | [X1.2](X1.2.md) | t-route cost, retro v3.0, 30 days | planned | |
 | [X1.3](X1.3.md) | t-route cost, chained AnA, water year 2022 | planned | |
 | [X1.4](X1.4.md) | t-route cost, retro v3.0, water year 2022 | planned | |
+| [X1.7](X1.7.md) | CONUS, water year 2022, chained AnA, all fixes | done | 5.95 h per simulated year, 8 cores, one run |
 
 Page format: Question · Design (tag, what changes, what is fixed) · Command · Result (batch
 folder, headline numbers from its `summary.md` / `cost.csv`) · Notes.

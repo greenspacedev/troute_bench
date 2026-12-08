@@ -1,0 +1,36 @@
+From 678a1d9d7c64ed296ed088e7237189eca62ba4de Mon Sep 17 00:00:00 2001
+From: greenspacedev <212764128+greenspacedev@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 12:34:46 -0700
+Subject: [PATCH 2/4] compute: select param_df columns once, not per cluster
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ src/troute-routing/troute/routing/compute.py | 8 ++++----
+ 1 file changed, 4 insertions(+), 4 deletions(-)
+
+diff --git a/src/troute-routing/troute/routing/compute.py b/src/troute-routing/troute/routing/compute.py
+index 044fddc..4c6aef5 100644
+--- a/src/troute-routing/troute/routing/compute.py
++++ b/src/troute-routing/troute/routing/compute.py
+@@ -660,6 +660,9 @@ def compute_nhd_routing_v02(
+             LOG.info("starting Parallel JIT calculation")
+ 
+         start_para_time = time.time()
++        # select the kernel's columns once: param_df.loc[segs, columns] inside the cluster
++        # loop copies whole columns (all reaches) for every cluster
++        param_df_cols = param_df[["dt", "bw", "tw", "twcc", "dx", "n", "ncc", "cs", "s0", "alt"]]
+         # if 1 == 1:
+         with Parallel(n_jobs=cpu_pool, backend="loky") as parallel:
+             results_subn = defaultdict(list)
+@@ -710,10 +713,7 @@ def compute_nhd_routing_v02(
+                         lake_segs = []
+                         waterbodies_df_sub = pd.DataFrame()
+ 
+-                    param_df_sub = param_df.loc[
+-                        common_segs,
+-                        ["dt", "bw", "tw", "twcc", "dx", "n", "ncc", "cs", "s0", "alt"],
+-                    ].sort_index()
++                    param_df_sub = param_df_cols.loc[common_segs].sort_index()
+                     
+                     param_df_sub_super = param_df_sub.reindex(
+                         param_df_sub.index.tolist() + lake_segs

@@ -1,0 +1,41 @@
+From 7300b37bd71e152269414445c0d730ea61050b07 Mon Sep 17 00:00:00 2001
+From: greenspacedev <212764128+greenspacedev@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 13:05:41 -0700
+Subject: [PATCH 3/8] compute: do not deep-copy the subnetwork lists every loop
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ src/troute-routing/troute/routing/compute.py | 10 ++++------
+ 1 file changed, 4 insertions(+), 6 deletions(-)
+
+diff --git a/src/troute-routing/troute/routing/compute.py b/src/troute-routing/troute/routing/compute.py
+index 4c6aef5..324fc8d 100644
+--- a/src/troute-routing/troute/routing/compute.py
++++ b/src/troute-routing/troute/routing/compute.py
+@@ -648,12 +648,10 @@ def compute_nhd_routing_v02(
+                     }
+                     heapq.heappush(heap, (-capacity, cluster))
+             # save subnetworks_only_ordered_jit and reaches_ordered_bysubntw_clustered in a list
+-            # to be passed on to next loop. Create a deep copy of this list to prevent it from being
+-            # altered before being returned
++            # to be passed on to next loop (nothing below modifies them)
+             subnetwork_list = [subnetworks_only_ordered_jit, reaches_ordered_bysubntw_clustered]
+-            subnetwork_list = copy.deepcopy(subnetwork_list)
+         else:
+-            subnetworks_only_ordered_jit, reaches_ordered_bysubntw_clustered = copy.deepcopy(subnetwork_list)
++            subnetworks_only_ordered_jit, reaches_ordered_bysubntw_clustered = subnetwork_list
+         
+         if 1 == 1:
+             LOG.info("JIT Preprocessing time %s seconds." % (time.time() - start_time))
+@@ -673,9 +671,9 @@ def compute_nhd_routing_v02(
+                 for cluster, clustered_subns in reaches_ordered_bysubntw_clustered[
+                     order
+                 ].items():
+-                    segs = clustered_subns['segs']
+                     offnetwork_upstreams = set(clustered_subns['connecting_nodes'])
+-                    segs.extend(offnetwork_upstreams)
++                    # a new list: the stored one is reused by the next loop
++                    segs = clustered_subns['segs'] + list(offnetwork_upstreams)
+                     
+                     common_segs = list(param_df.index.intersection(segs))
+                     wbodies_segs = set(segs).symmetric_difference(common_segs)

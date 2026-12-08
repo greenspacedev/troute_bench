@@ -1,0 +1,28 @@
+From 0ac96bb9f8e97cc712f1bc7698b21508f1d11247 Mon Sep 17 00:00:00 2001
+From: greenspacedev <212764128+greenspacedev@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 12:17:01 -0700
+Subject: [PATCH 1/4] compute: match qlats index dtype to param_df before
+ per-subnetwork lookups
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ src/troute-routing/troute/routing/compute.py | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/src/troute-routing/troute/routing/compute.py b/src/troute-routing/troute/routing/compute.py
+index 8d6a4a5..044fddc 100644
+--- a/src/troute-routing/troute/routing/compute.py
++++ b/src/troute-routing/troute/routing/compute.py
+@@ -549,6 +549,12 @@ def compute_nhd_routing_v02(
+     da_decay_coefficient = da_parameter_dict.get("da_decay_coefficient", 0)
+     param_df["dt"] = dt
+     param_df = param_df.astype("float32")
++
++    # qlats' ids come from the forcing files as int32 while param_df's are int64. With
++    # unequal types, every per-subnetwork qlats.loc below converts and re-hashes all ids
++    # (~150 ms for CONUS, thousands of times a loop). Same rows, same order, one cast.
++    if qlats.index.dtype != param_df.index.dtype:
++        qlats = qlats.set_axis(qlats.index.astype(param_df.index.dtype), copy=False)
+     
+     start_time = time.time()
+     compute_func = _compute_func_map[compute_func_name]
