@@ -1,0 +1,59 @@
+From c6d544c51dd1d3a7cb2794b3927f19823244b7a3 Mon Sep 17 00:00:00 2001
+From: greenspacedev <212764128+greenspacedev@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 17:07:39 -0700
+Subject: [PATCH] compute: give param_df and q0 int64 ids once per call
+ (clustered branch)
+
+The clustered branch selects each cluster's rows with lists of Python ints (int64 keys).
+Without a domain mask, param_df's index keeps the RouteLink's int32 `link` dtype, so every
+per-cluster param_df.index.intersection(segs) and param_df_cols.loc[ids] casts the whole
+index to int64 and rebuilds its hash table. For CONUS (2,776,738 links, 273 clusters a
+loop at target 10,000) that is about 0.15 s + 0.28 s per cluster, ~117 s of the parent's
+preparation per loop on an x86 laptop (prep-only harness, 3 loops).
+
+Cast param_df's index (a fresh copy made by astype just above) and q0's index (int32 in a
+cold start) to int64 once per call when they are narrower integers. 0001's qlats cast then
+follows param_df. Only the clustered branch is affected.
+
+Caches nothing: the cast is redone every call from that call's own tables, so DA,
+waterbodies or a changed network between loops cannot make anything stale. Masked domains
+already have int64 ids (the mask is read as int64), so there the change is a no-op.
+Values handed to the kernel are unchanged: param_df_sub's index is rebuilt from a Python
+list (int64) before .values in both versions, and every float column is selected by the
+same ids in the same order.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/troute-routing/troute/routing/compute.py | 16 ++++++++++++++++
+ 1 file changed, 16 insertions(+)
+
+diff --git a/src/troute-routing/troute/routing/compute.py b/src/troute-routing/troute/routing/compute.py
+index a91eb8b..0e0739f 100644
+--- a/src/troute-routing/troute/routing/compute.py
++++ b/src/troute-routing/troute/routing/compute.py
+@@ -551,6 +551,22 @@ def compute_nhd_routing_v02(
+     param_df["dt"] = dt
+     param_df = param_df.astype("float32")
+ 
++    # The clustered branch selects rows with lists of Python ints, i.e. int64 keys. Without a
++    # domain mask, param_df's index keeps the RouteLink's int32 `link` dtype, and every
++    # per-cluster param_df.index.intersection(segs) and param_df_cols.loc[ids] then casts the
++    # whole index to int64 and rebuilds its hash table: about 0.15 s and 0.28 s per cluster
++    # for CONUS (2.78 M links), 273 clusters a loop. param_df is a fresh copy here, so give it
++    # int64 ids once per call; the qlats cast below follows it, and q0 (int32 in a cold start)
++    # gets the same cast. Same ids, same rows, same order; nothing is kept between calls.
++    if (
++        parallel_compute_method == "by-subnetwork-jit-clustered"
++        and param_df.index.dtype.kind in "iu"
++        and param_df.index.dtype.itemsize < 8
++    ):
++        param_df.index = param_df.index.astype("int64")
++        if q0.index.dtype.kind in "iu" and q0.index.dtype.itemsize < 8:
++            q0 = q0.set_axis(q0.index.astype("int64"), copy=False)
++
+     # qlats' ids come from the forcing files as int32 while param_df's are int64. With
+     # unequal types, every per-subnetwork qlats.loc below converts and re-hashes all ids
+     # (~150 ms for CONUS, thousands of times a loop). Same rows, same order, one cast.
+-- 
+2.43.0
+
