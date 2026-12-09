@@ -1,5 +1,7 @@
 # troute_bench
 
+Which t-route versions are under test, and where their results are: [VERSIONS.md](VERSIONS.md).
+
 Performance benchmarks for the NWM → t-route → NextGen pipeline
 (routing-comparison-nwm-nextgen-troute + troute-usgsdf + t-route).
 
